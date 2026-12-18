@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Smart Load Manager &amp; Tariff Controller - Live Dashboard</title>
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    background: linear-gradient(135deg, #0f2027, #203a43, #2c5364);
+    color: #fff; display: flex; flex-direction: column; align-items: center;
+    padding: 24px 14px 50px;
+  }
+  h1 { font-size: 1.5rem; font-weight: 600; margin: 6px 0 2px; text-align: center; }
+  .sub { color: #9fd3ff; font-size: 0.85rem; margin-bottom: 18px; text-align:center; }
+  .status { display:flex; align-items:center; gap:6px; font-size:0.8rem; margin-bottom: 20px;}
+  .dot { width:9px; height:9px; border-radius:50%; background:#e74c3c; }
+  .dot.live { background:#2ecc71; box-shadow:0 0 8px #2ecc71; animation: pulse 1.5s infinite; }
+  @keyframes pulse { 0%{opacity:1;} 50%{opacity:0.3;} 100%{opacity:1;} }
+
+  .board-section { width:100%; max-width: 520px; margin-bottom: 26px; }
+  .board-title { font-size: 1rem; font-weight:700; letter-spacing:0.5px; margin-bottom:10px;
+    display:flex; align-items:center; gap:8px; }
+  .board-title .pill { font-size:0.65rem; padding:2px 8px; border-radius:20px; background:rgba(255,255,255,0.1); }
+
+  .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin-bottom: 14px; }
+  .card { background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 16px; padding: 16px 10px; text-align: center; backdrop-filter: blur(6px); }
+  .icon { font-size: 1.5rem; margin-bottom: 6px; }
+  .label { font-size: 0.72rem; letter-spacing: 1px; color: #bcd8ff; text-transform: uppercase; }
+  .value { font-size: 1.7rem; font-weight: 700; margin-top: 4px; }
+  .unit { font-size: 0.8rem; color: #9fd3ff; margin-left: 3px; }
+
+  .relays { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 10px; }
+  .relay-card { background: rgba(255,255,255,0.06); border-radius: 14px; padding: 14px;
+    display: flex; flex-direction: column; align-items: center; gap: 8px; border: 1px solid rgba(255,255,255,0.1); }
+  .relay-name { font-size: 0.8rem; font-weight: 600; }
+  .switch { position: relative; width: 58px; height: 30px; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider { position: absolute; cursor: pointer; inset: 0; background: #5a4066; border-radius: 30px; transition: .3s; }
+  .slider:before { position: absolute; content: ""; height: 22px; width: 22px; left: 4px; bottom: 4px;
+    background: #fff; border-radius: 50%; transition: .3s; }
+  input:checked + .slider { background: #2ecc71; }
+  input:checked + .slider:before { transform: translateX(28px); }
+
+  .safety-card { border-radius: 14px; padding: 14px 16px; margin-bottom: 14px;
+    display:flex; justify-content:space-between; align-items:center;
+    background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); }
+  .safety-ok { color: #7CFFB2; font-weight: 700; }
+  .safety-trip { color: #ff7272; font-weight: 700; }
+
+  .fault-banner { padding: 12px 16px; border-radius: 12px; background: #e74c3c; color: #fff;
+    font-weight: 600; text-align: center; display: none; margin-bottom: 14px; }
+  .fault-banner.show { display: block; }
+  .tariff-banner { padding: 10px 16px; border-radius: 12px; background: #f39c12; color: #2b1a00;
+    font-weight: 600; text-align: center; display: none; margin-bottom: 14px; }
+  .tariff-banner.show { display: block; }
+
+  .stale { opacity: 0.4; }
+
+  footer { margin-top: 10px; font-size: 0.7rem; color: #5f87a8; text-align: center; }
+</style>
+</head>
+<body>
+  <h1>Smart Load Manager &amp; Tariff Controller</h1>
+  <div class="sub">Live dashboard over MQTT &middot; works from anywhere with internet</div>
+  <div class="status"><span class="dot" id="connDot"></span> <span id="connText">Connecting to broker...</span></div>
+
+  <!-- ESP1 -->
+  <div class="board-section" id="esp1Section">
+    <div class="board-title">ESP1 &middot; Sensing <span class="pill" id="esp1Age">no data yet</span></div>
+    <div class="grid">
+      <div class="card"><div class="icon">&#9889;</div><div class="label">Voltage</div>
+        <div class="value"><span id="e1_vrms">--</span><span class="unit">V</span></div></div>
+      <div class="card"><div class="icon">&#128268;</div><div class="label">Current</div>
+        <div class="value"><span id="e1_irms">--</span><span class="unit">A</span></div></div>
+      <div class="card"><div class="icon">&#128161;</div><div class="label">Power</div>
+        <div class="value"><span id="e1_power">--</span><span class="unit">W</span></div></div>
+      <div class="card"><div class="icon">&#128202;</div><div class="label">Energy</div>
+        <div class="value"><span id="e1_kwh">--</span><span class="unit">kWh</span></div></div>
+    </div>
+  </div>
+
+  <!-- ESP2 -->
+  <div class="board-section" id="esp2Section">
+    <div class="board-title">ESP2 &middot; Sensing + Relay Control <span class="pill" id="esp2Age">no data yet</span></div>
+
+    <div class="fault-banner" id="faultBanner">&#9888; FAULT detected - safety relay (load) tripped OFF!</div>
+    <div class="tariff-banner" id="tariffBanner">&#9888; High current sustained - tariff may rise, manage your load</div>
+
+    <div class="grid">
+      <div class="card"><div class="icon">&#9889;</div><div class="label">Voltage</div>
+        <div class="value"><span id="e2_vrms">--</span><span class="unit">V</span></div></div>
+      <div class="card"><div class="icon">&#128268;</div><div class="label">Current</div>
+        <div class="value"><span id="e2_irms">--</span><span class="unit">A</span></div></div>
+      <div class="card"><div class="icon">&#128161;</div><div class="label">Power</div>
+        <div class="value"><span id="e2_power">--</span><span class="unit">W</span></div></div>
+      <div class="card"><div class="icon">&#128202;</div><div class="label">Energy</div>
+        <div class="value"><span id="e2_kwh">--</span><span class="unit">kWh</span></div></div>
+    </div>
+
+    <div class="relays">
+      <div class="relay-card"><div class="relay-name">Relay 1</div>
+        <label class="switch"><input type="checkbox" id="r1" onchange="toggleRelay(1,this.checked)"><span class="slider"></span></label></div>
+      <div class="relay-card"><div class="relay-name">Relay 2</div>
+        <label class="switch"><input type="checkbox" id="r2" onchange="toggleRelay(2,this.checked)"><span class="slider"></span></label></div>
+      <div class="relay-card"><div class="relay-name">Relay 3</div>
+        <label class="switch"><input type="checkbox" id="r3" onchange="toggleRelay(3,this.checked)"><span class="slider"></span></label></div>
+      <div class="relay-card"><div class="relay-name">Buzzer (test)</div>
+        <label class="switch"><input type="checkbox" id="bz" onchange="toggleBuzzer(this.checked)"><span class="slider"></span></label></div>
+    </div>
+
+    <div class="safety-card">
+      <div>Relay 4 &mdash; Safety Load<br><span style="font-size:0.7rem;color:#bcd8ff;">automatic, no manual switch</span></div>
+      <div id="r4status" class="safety-ok">ON</div>
+    </div>
+  </div>
+
+  <footer>EduForge &middot; Smart Load Manager &amp; Tariff Controller &middot; via public MQTT (demo)</footer>
+
+<script>
+const TOPIC_PREFIX = "eduforge/smartload_x7q2";
+let lastE1 = 0, lastE2 = 0;
+
+const client = mqtt.connect("wss://broker.hivemq.com:8884/mqtt");
+
+client.on("connect", () => {
+  document.getElementById("connDot").classList.add("live");
+  document.getElementById("connText").textContent = "Connected";
+  client.subscribe(TOPIC_PREFIX + "/esp1/data");
+  client.subscribe(TOPIC_PREFIX + "/esp2/data");
+});
+
+client.on("reconnect", () => {
+  document.getElementById("connDot").classList.remove("live");
+  document.getElementById("connText").textContent = "Reconnecting...";
+});
+
+client.on("message", (topic, payload) => {
+  let d;
+  try { d = JSON.parse(payload.toString()); } catch (e) { return; }
+
+  if (topic.endsWith("/esp1/data")) {
+    lastE1 = Date.now();
+    document.getElementById("e1_vrms").textContent  = d.vrms.toFixed(1);
+    document.getElementById("e1_irms").textContent  = d.irms.toFixed(2);
+    document.getElementById("e1_power").textContent = d.power.toFixed(1);
+    document.getElementById("e1_kwh").textContent   = d.kwh.toFixed(4);
+  } else if (topic.endsWith("/esp2/data")) {
+    lastE2 = Date.now();
+    document.getElementById("e2_vrms").textContent  = d.vrms.toFixed(1);
+    document.getElementById("e2_irms").textContent  = d.irms.toFixed(2);
+    document.getElementById("e2_power").textContent = d.power.toFixed(1);
+    document.getElementById("e2_kwh").textContent   = d.kwh.toFixed(4);
+
+    document.getElementById("r1").checked = d.relay1;
+    document.getElementById("r2").checked = d.relay2;
+    document.getElementById("r3").checked = d.relay3;
+    document.getElementById("bz").checked = d.buzzer;
+
+    const r4 = document.getElementById("r4status");
+    r4.textContent = d.relay4 ? "ON" : "TRIPPED";
+    r4.className = d.relay4 ? "safety-ok" : "safety-trip";
+
+    document.getElementById("faultBanner").classList.toggle("show", d.fault);
+    document.getElementById("tariffBanner").classList.toggle("show", d.tariff);
+  }
+});
+
+function toggleRelay(n, state) {
+  client.publish(TOPIC_PREFIX + "/esp2/relay/set", n + ":" + (state ? 1 : 0));
+}
+function toggleBuzzer(state) {
+  client.publish(TOPIC_PREFIX + "/esp2/buzzer/set", state ? "1" : "0");
+}
+
+setInterval(() => {
+  const now = Date.now();
+  document.getElementById("esp1Section").classList.toggle("stale", lastE1 && now - lastE1 > 15000);
+  document.getElementById("esp2Section").classList.toggle("stale", lastE2 && now - lastE2 > 15000);
+  document.getElementById("esp1Age").textContent = lastE1 ? Math.round((now - lastE1)/1000) + "s ago" : "no data yet";
+  document.getElementById("esp2Age").textContent = lastE2 ? Math.round((now - lastE2)/1000) + "s ago" : "no data yet";
+}, 1000);
+</script>
+</body>
+</html>
